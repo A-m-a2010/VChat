@@ -216,8 +216,9 @@ You may fork and modify VChat Keep the original credits, follow the license, and
 ## Credits
 
 - **A-m-a2021** - Creator of VChat
-- **V0ID** - Development help
+- **V0ID** - VChat Contributor
+- **iiiiiW** - VChat Contributor
 
 ## License
 
-VChat is licensed under the **VChat Custom Usage License**. It may be used modified and redistributed for free for non-commercial purposes Full reuploads must include meaningful changes and credit **A-m-a2021 and V0ID - VChat**
+VChat is licensed under the **VChat Custom Usage License**. It may be used modified and redistributed for free for non-commercial purposes Full reuploads must include meaningful changes and credit **A-m-a2021 and V0ID and iiiiiW - VChat**
