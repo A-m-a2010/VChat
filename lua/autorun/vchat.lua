@@ -16,7 +16,8 @@ or updates to the code project before redistributing.
 
 CREDITS:
 A-m-a2021 (Creator of VChat)
-V0ID (Helped develop VChat)
+V0ID (VChat Contributor)
+iiiiiW (VChat Contributor)
 
 ---------------------------------------------------------------------------]]
 
@@ -35,7 +36,6 @@ CreateConVar("vchat_explosions", "0", FCVAR_ARCHIVE, "Enable NPC reaction to exp
 CreateConVar("vchat_textchat", "0", FCVAR_ARCHIVE, "Enable NPC reaction to player text chat messages", 0, 1)
 
 CreateConVar("vchat_teamchat", "0", FCVAR_ARCHIVE, "Allow NPCs to react to team chat messages", 0, 1)
-CreateConVar("vchat_los_required", "0", FCVAR_ARCHIVE, "Require line of sight for NPCs to react (why ?)", 0, 1)
 CreateConVar("vchat_admin_immune", "0", FCVAR_ARCHIVE, "Admins are immune to NPC detection", 0, 1)
 CreateConVar("vchat_props_range", "800", FCVAR_ARCHIVE, "Detection range for prop collisions", 0, 5000)
 CreateConVar("vchat_doors_range", "600", FCVAR_ARCHIVE, "Detection range for doors opening/closing", 0, 5000)
@@ -57,7 +57,7 @@ CreateConVar("vchat_wall_muffle", "1", FCVAR_ARCHIVE, "Reduce detection range wh
 CreateConVar("vchat_wall_muffle_factor", "0.65", FCVAR_ARCHIVE, "Wall muffle range multiplier (0.65 = 65% range through one blocker before voice loudness adjustment)", 0.01, 1)
 CreateConVar("vchat_underwater_muffle", "1", FCVAR_ARCHIVE, "Reduce detection range when source is underwater", 0, 1)
 CreateConVar("vchat_underwater_muffle_factor", "0.5", FCVAR_ARCHIVE, "Underwater muffle range multiplier (0.5 = 50% range while submerged)", 0.01, 1)
-CreateConVar("vchat_ignore_height", "0", FCVAR_ARCHIVE, "Ignore vertical distance in detection range (use 2D horizontal only)", 0, 1)
+CreateConVar("vchat_ignore_height", "0", FCVAR_ARCHIVE, "Use horizontal distance for hearing range; wall and floor obstructions still apply", 0, 1)
 CreateConVar("vchat_mediaplayer", "0", FCVAR_ARCHIVE, "Enable NPC reaction to Media Player  playback", 0, 1)
 CreateConVar("vchat_mediaplayer_range", "1000", FCVAR_ARCHIVE, "Detection range for Media Player ", 0, 5000)
 CreateConVar("vchat_mediaplayer_cooldown", "30", FCVAR_ARCHIVE, "Seconds before an NPC can react to the same media player again", 0, 300)
@@ -72,10 +72,12 @@ if CLIENT then
     local isReady  = false
     local lastVolume = 0
     local lastVolumeUpdate = 0
+    local cvEnabled = GetConVar("vchat_enabled")
+    local cvThreshold = GetConVar("vchat_threshold")
 
     local function SetState(newState, volume)
         if not isReady then return end
-        if not GetConVar("vchat_enabled"):GetBool() then return end
+        if not cvEnabled:GetBool() then return end
         if speaking == newState then
             local now = CurTime()
             if newState and math.abs((volume or 0) - lastVolume) >= 0.05 and now - lastVolumeUpdate >= 0.1 then
@@ -100,14 +102,14 @@ if CLIENT then
         local lp = LocalPlayer()
         if not IsValid(lp) then return end
         local vol = lp:VoiceVolume()
-        local threshold = GetConVar("vchat_threshold"):GetFloat()
+        local threshold = cvThreshold:GetFloat()
         local releaseThreshold = threshold * 0.65
         local voiceActive = speaking and vol > releaseThreshold or vol > threshold
         SetState(voiceActive, vol)
     end
 
     local function UpdateVoiceThinkHook()
-        if GetConVar("vchat_enabled"):GetBool() then
+        if cvEnabled:GetBool() then
             hook.Add("Think", "VChatVoiceCheck", OnVChatVoiceThink)
         else
             hook.Remove("Think", "VChatVoiceCheck")
@@ -157,10 +159,6 @@ if CLIENT then
             panel:AddControl("Label", {Text = "Wall muffle and underwater muffle reduce this range dynamically"})
             panel:AddControl("Label", {Text = ""})
 
-            panel:AddControl("CheckBox", { Label = "Require Line of Sight", Command = "vchat_los_required" })
-            panel:AddControl("Label", {Text = "NPCs must see the sound source to react"})
-            panel:AddControl("Label", {Text = ""})
-
             panel:AddControl("CheckBox", { Label = "Admin Immunity", Command = "vchat_admin_immune" })
             panel:AddControl("Label", {Text = "Admins are immune to NPC voice detection"})
             panel:AddControl("Label", {Text = ""})
@@ -171,7 +169,6 @@ if CLIENT then
                 RunConsoleCommand("vchat_threshold", "0.15")
                 RunConsoleCommand("vchat_range", "1500")
                 RunConsoleCommand("vchat_debug", "0")
-                RunConsoleCommand("vchat_los_required", "0")
                 RunConsoleCommand("vchat_admin_immune", "0")
                 chat.AddText(Color(100, 200, 255), "[VChat] Voice settings reset to defaults")
             end
@@ -212,7 +209,7 @@ if CLIENT then
             panel:AddControl("Label", {Text = ""})
 
             panel:AddControl("CheckBox", { Label = "Ignore Height", Command = "vchat_ignore_height" })
-            panel:AddControl("Label", {Text = "Use horizontal distance only - NPCs on other floors hear you as if on same floor"})
+            panel:AddControl("Label", {Text = "Use horizontal distance for range only; walls and floors can still muffle sound"})
             panel:AddControl("Label", {Text = ""})
 
             local resetSoundBtn = panel:Button("Reset Sound Features")
@@ -386,7 +383,6 @@ if CLIENT then
                 RunConsoleCommand("vchat_explosions", "0")
                 RunConsoleCommand("vchat_textchat", "0")
                 RunConsoleCommand("vchat_teamchat", "0")
-                RunConsoleCommand("vchat_los_required", "0")
                 RunConsoleCommand("vchat_admin_immune", "0")
                 RunConsoleCommand("vchat_props_range", "800")
                 RunConsoleCommand("vchat_doors_range", "600")
@@ -424,7 +420,17 @@ if SERVER then
 	
 
     VChat.NPCSourceCooldowns = VChat.NPCSourceCooldowns or {}
-	VChat.MP_LastPlayingState = VChat.MP_LastPlayingState or {}
+    VChat.NPCActiveMediaSources = VChat.NPCActiveMediaSources or setmetatable({}, { __mode = "k" })
+
+    local function MarkNPCMediaSourceActive(npc, sourceId)
+        if not IsValid(npc) or not sourceId then return end
+        local sources = VChat.NPCActiveMediaSources[npc]
+        if not sources then
+            sources = {}
+            VChat.NPCActiveMediaSources[npc] = sources
+        end
+        sources[tostring(sourceId)] = true
+    end
 
     function VChat.IsNPCOnSourceCooldown(npc, sourceId)
         if not sourceId then return false end
@@ -436,9 +442,10 @@ if SERVER then
     end
 
     function VChat.SetNPCSourceCooldown(npc, sourceId, duration)
-        if not sourceId or not IsValid(npc) then return end
+        if not sourceId or not IsValid(npc) or not isnumber(duration) or duration ~= duration or duration < 0 or duration == math.huge then return false end
         local sid = npc:EntIndex() .. "_" .. tostring(sourceId)
         VChat.NPCSourceCooldowns[sid] = CurTime() + duration
+        return true
     end
 	
 	local function ClearNPCCooldownsForTV(sourceId)
@@ -449,12 +456,58 @@ if SERVER then
             VChat.NPCSourceCooldowns[key] = nil
         end
       end
+    for npc, sources in pairs(VChat.NPCActiveMediaSources) do
+        sources[tostring(sourceId)] = nil
+        if not next(sources) then VChat.NPCActiveMediaSources[npc] = nil end
+    end
     end
 
     local debugLastPrinted = {}
     local debugLastPrintedCount = 0
     local DEBUG_REPEAT_CACHE_LIMIT = 512
     local DEBUG_REPEAT_INTERVAL = 1
+    local DEBUG_EVENT_LABELS = {
+        API = "API",
+        DETECTION = "SOUND DETECTION",
+        EVENT = "SOUND EVENT",
+        HEARD = "NPC HEARD",
+        INVESTIGATE = "NPC INVESTIGATION",
+        MEDIA = "MEDIA PLAYER",
+    }
+    local DEBUG_FIELD_LABELS = {
+        api = "API",
+        base_range = "Base range",
+        distance = "Distance",
+        event = "Event",
+        handler = "Handler",
+        hook = "Hook",
+        input_range = "Input range",
+        mod_source = "Addon source",
+        name = "Name",
+        npc = "NPC",
+        npcs_reacted = "NPCs reacted",
+        range = "Range",
+        reacted_count = "NPCs reacted",
+        result = "Result",
+        sound = "Sound",
+        source = "Source",
+        status = "Status",
+        success = "Success",
+        kind = "Type",
+        class = "Class",
+        reason = "Reason",
+    }
+
+    local function FormatDebugField(field)
+        local key, value = string.match(field, "^([%w_]+)=(.*)$")
+        if not key then return field end
+        local label = DEBUG_FIELD_LABELS[key]
+        if not label then
+            label = string.gsub(key, "_", " ")
+            label = string.upper(string.sub(label, 1, 1)) .. string.sub(label, 2)
+        end
+        return label .. ": " .. value
+    end
 
     local function Debug(event, ...)
         if not GetConVar("vchat_debug"):GetBool() then return end
@@ -475,8 +528,12 @@ if SERVER then
         end
         debugLastPrinted[repeatKey] = now
         local timestamp = os.date("%H:%M:%S")
-        local details = #fields > 0 and (" " .. table.concat(fields, " | ")) or ""
-        print("[" .. timestamp .. "] [VChat][" .. eventName .. "]" .. details)
+        local eventLabel = DEBUG_EVENT_LABELS[eventName] or eventName
+        for i, field in ipairs(fields) do
+            fields[i] = FormatDebugField(field)
+        end
+        local details = #fields > 0 and (" | " .. table.concat(fields, " | ")) or ""
+        print("[" .. timestamp .. "] [VChat] [" .. eventLabel .. "]" .. details)
     end
 
     local vchatSource = debug.getinfo(Debug, "S").source
@@ -509,7 +566,6 @@ if SERVER then
     end
 
     local function DebugExternalHook(hookName, ...)
-        if not GetConVar("vchat_debug"):GetBool() then return end
         local now = CurTime()
         if externalHookScanTimes[hookName] and now - externalHookScanTimes[hookName] < 5 then return end
         externalHookScanTimes[hookName] = now
@@ -527,9 +583,12 @@ if SERVER then
         end
     end
 
-    local function GetDistance(a, b)
+    local cvIgnoreHeight = GetConVar("vchat_ignore_height")
+
+    local function GetDistance(a, b, ignoreHeight)
         if not isvector(a) or not isvector(b) then return 0 end
-        if GetConVar("vchat_ignore_height"):GetBool() then
+        if ignoreHeight == nil then ignoreHeight = cvIgnoreHeight:GetBool() end
+        if ignoreHeight then
             local dx = a.x - b.x
             local dy = a.y - b.y
             return math.sqrt(dx * dx + dy * dy)
@@ -537,12 +596,13 @@ if SERVER then
         return a:Distance(b)
     end
 
-    local function IsWithinRange(a, b, range)
+    local function IsWithinRange(a, b, range, ignoreHeight)
         if not isvector(a) or not isvector(b) or not isnumber(range) then return false end
+        if ignoreHeight == nil then ignoreHeight = cvIgnoreHeight:GetBool() end
         local dx = a.x - b.x
         local dy = a.y - b.y
         local distanceSquared = dx * dx + dy * dy
-        if not GetConVar("vchat_ignore_height"):GetBool() then
+        if not ignoreHeight then
             local dz = a.z - b.z
             distanceSquared = distanceSquared + dz * dz
         end
@@ -703,6 +763,85 @@ if SERVER then
         return math.min(baseRange, estimatedRange)
     end
 
+    VChat.NPCHearingProfiles = VChat.NPCHearingProfiles or {}
+
+    local function GetNPCProfileMultiplier(class, voiceOnly)
+        local profile = VChat.NPCHearingProfiles[class]
+        if not istable(profile) then return 1 end
+        local multiplier = profile.hearingMultiplier
+        if voiceOnly and profile.voiceMultiplier ~= nil then multiplier = profile.voiceMultiplier end
+        if multiplier == nil then multiplier = profile.hearingMultiplier end
+        if not isnumber(multiplier) or multiplier ~= multiplier or multiplier < 0 or multiplier == math.huge then return 1 end
+        return math.Clamp(multiplier, 0, 5)
+    end
+
+    local function GetMaxNPCProfileMultiplier(voiceOnly)
+        local maximum = 1
+        for class in pairs(VChat.NPCHearingProfiles) do
+            maximum = math.max(maximum, GetNPCProfileMultiplier(class, voiceOnly))
+        end
+        return maximum
+    end
+
+    local function AllowNativeVoiceInvestigation(npc)
+        local now = CurTime()
+        if npc.VChat_NextVoiceInvestigation and now < npc.VChat_NextVoiceInvestigation then return false end
+        npc.VChat_NextVoiceInvestigation = now + 1.5
+        return true
+    end
+
+    local function RunDrGBaseToSound(bot, soundPos)
+        if not isvector(soundPos) or not bot.ReactInCoroutine or not bot.GoTo or bot:IsPossessed() or bot:HasEnemy() then return false end
+        if bot:GetPos():DistToSqr(soundPos) <= 64 * 64 then return false end
+        if bot.VChat_InvestigatingSound and isvector(bot.VChat_SoundTarget) and bot.VChat_SoundTarget:DistToSqr(soundPos) <= 64 * 64 then return true end
+
+        bot.VChat_SoundTarget = Vector(soundPos.x, soundPos.y, soundPos.z)
+        bot.VChat_SoundTargetRevision = (bot.VChat_SoundTargetRevision or 0) + 1
+        if bot.VChat_InvestigatingSound then return true end
+
+        bot.VChat_InvestigatingSound = true
+        bot:ReactInCoroutine(function(self)
+            if not IsValid(self) then return end
+            if self:IsPossessed() or self:HasEnemy() then
+                self.VChat_InvestigatingSound = nil
+                self.VChat_SoundTarget = nil
+                return
+            end
+
+            local originalShouldRun = self.ShouldRun
+            local function ForceRunToSound(nextbot, ...)
+                if nextbot.VChat_ForceRunToSound then return true end
+                if originalShouldRun then return originalShouldRun(nextbot, ...) end
+                return false
+            end
+
+            self.VChat_ForceRunToSound = true
+            self.ShouldRun = ForceRunToSound
+            while IsValid(self) and not self:IsPossessed() and not self:HasEnemy() do
+                local target = self.VChat_SoundTarget
+                local revision = self.VChat_SoundTargetRevision
+                if not isvector(target) then break end
+
+                self:GoTo(target, 64, function(nextbot)
+                    if not IsValid(nextbot) or nextbot:IsPossessed() or nextbot:HasEnemy() then return true end
+                    if nextbot.VChat_SoundTargetRevision ~= revision then return true end
+                end)
+
+                if not IsValid(self) or self.VChat_SoundTargetRevision == revision then break end
+            end
+
+            if not IsValid(self) then return end
+            self.VChat_ForceRunToSound = nil
+            if self.ShouldRun == ForceRunToSound then self.ShouldRun = originalShouldRun end
+            if not self:IsPossessed() and not self:HasEnemy() then self:Wait(1) end
+            if IsValid(self) then
+                self.VChat_InvestigatingSound = nil
+                self.VChat_SoundTarget = nil
+            end
+        end)
+        return true
+    end
+
     function VChat.ReactAllNPCs(sourcePos, baseRange, sourceEnt, soundType, volume, voiceOnly, sourceId, emittedSound)
         if not GetConVar("vchat_enabled"):GetBool() then return 0 end
         if GetConVar("vchat_debug"):GetBool() then
@@ -730,10 +869,15 @@ if SERVER then
         local doDrG     = GetConVar("vchat_drgbase"):GetBool()
         local doVJ      = GetConVar("vchat_vjbase"):GetBool()
         local doDefault = GetConVar("vchat_default"):GetBool()
+        local ignoreHeight = cvIgnoreHeight:GetBool()
         local searchRange = baseRange
         if voiceOnly and GetConVar("vchat_volume_scaling"):GetBool() then
             searchRange = baseRange * math.max(1, GetConVar("vchat_volume_scale_factor"):GetFloat())
         end
+        searchRange = searchRange * GetMaxNPCProfileMultiplier(voiceOnly)
+        local playerVoice = voiceOnly and IsValid(sourceEnt) and sourceEnt:IsPlayer()
+        local heardEntity = IsValid(sourceEnt) and sourceEnt or nil
+        if playerVoice then heardEntity = nil end
 
         local soundData = {
             Pos       = sourcePos,
@@ -745,21 +889,31 @@ if SERVER then
 
         local reactedCount = 0
         local sourceName = (IsValid(sourceEnt) and sourceEnt:IsPlayer() and sourceEnt:Nick()) or (IsValid(sourceEnt) and sourceEnt:GetClass()) or "unknown"
+        local sourceCooldownDuration = GetConVar("vchat_mediaplayer_cooldown"):GetFloat()
+        local nearbyEntities
 
-        local function CheckLOS(npc, pos)
-            if not GetConVar("vchat_los_required"):GetBool() then return true end
-            local tr = util.TraceLine({
-                start = npc:EyePos(),
-                endpos = pos,
-                mask = MASK_VISIBLE_AND_NPCS,
-                filter = npc
-            })
-            return tr.Fraction == 1
+        local function HasActiveMediaReaction(npc)
+            if soundType ~= "media player" or not sourceId then return false end
+            local sources = VChat.NPCActiveMediaSources[npc]
+            return sources and sources[tostring(sourceId)] == true or false
+        end
+
+        local function SetReactionSourceCooldown(npc)
+            VChat.SetNPCSourceCooldown(npc, sourceId, sourceCooldownDuration)
+            if soundType ~= "media player" or not sourceId or npc.IsDrGNextbot then return end
+            MarkNPCMediaSourceActive(npc, sourceId)
+        end
+
+        local function GetNearbyEntities()
+            if not nearbyEntities then
+                nearbyEntities = ents.FindInSphere(sourcePos, searchRange)
+            end
+            return nearbyEntities
         end
 
         if doDrG and DrGBase then
-            for _, bot in ipairs(DrGBase.GetNextbots()) do
-                if not IsValid(bot) then continue end
+            for _, bot in ipairs(GetNearbyEntities()) do
+                if not IsValid(bot) or not bot.IsDrGNextbot then continue end
                 if IsValid(bot:GetPossessor()) then continue end
                 if VChat.NPCBlacklist[bot:GetClass()] then continue end
                 local cooldown = VChat.GetNPCReactCooldown(bot:GetClass())
@@ -767,13 +921,15 @@ if SERVER then
                 if VChat.IsNPCOnSourceCooldown(bot, sourceId) then continue end
 
                 local botPos = bot:GetPos()
-                if not IsWithinRange(botPos, sourcePos, searchRange) then continue end
+                if not IsWithinRange(botPos, sourcePos, searchRange, ignoreHeight) then continue end
                 local effRange = VChat.SoundFeatures.GetEffectiveRange(baseRange, volume, sourcePos, botPos, sourceEnt, voiceOnly)
-                if not IsWithinRange(botPos, sourcePos, effRange) then continue end
-                if not CheckLOS(bot, sourcePos) then continue end
+                effRange = effRange * GetNPCProfileMultiplier(bot:GetClass(), voiceOnly)
+                if not IsWithinRange(botPos, sourcePos, effRange, ignoreHeight) then continue end
 
                 local preResult = hook.Run("VChat_PreNPCReact", bot, sourceEnt, soundType, sourcePos, effRange)
-                DebugExternalHook("VChat_PreNPCReact", "npc=" .. bot:GetClass(), "result=" .. tostring(preResult))
+                if GetConVar("vchat_debug"):GetBool() then
+                    DebugExternalHook("VChat_PreNPCReact", "npc=" .. bot:GetClass(), "result=" .. tostring(preResult))
+                end
                 if preResult == false then continue end
 
                 bot.VChat_NextReact = CurTime() + cooldown
@@ -788,38 +944,49 @@ if SERVER then
                     DebugExternalCallback("SoundBehaviors[" .. bot:GetClass() .. "]", behavior, "success=" .. tostring(ok), "result=" .. tostring(result))
                     if ok and result ~= false then
                         reactedCount = reactedCount + 1
-                        VChat.SetNPCSourceCooldown(bot, sourceId, GetConVar("vchat_mediaplayer_cooldown"):GetFloat())
+                        SetReactionSourceCooldown(bot)
                     end
+                elseif playerVoice then
+                    if not AllowNativeVoiceInvestigation(bot) then continue end
+                    bot.VChat_LastHeardSource = nil
+                    RunDrGBaseToSound(bot, sourcePos)
+                    Debug("INVESTIGATE", "npc=" .. bot:GetClass(), "source=unknown sound location", "sound=" .. (soundType or "unknown"), "distance=" .. math.Round(GetDistance(botPos, sourcePos, ignoreHeight)) .. "u", "range=" .. math.Round(effRange) .. "u")
+                    reactedCount = reactedCount + 1
+                    SetReactionSourceCooldown(bot)
                 else
                     bot:OnSound(sourceEnt, soundData)
-                    local dist = math.Round(GetDistance(bot:GetPos(), sourcePos))
+                    RunDrGBaseToSound(bot, sourcePos)
+                    local dist = math.Round(GetDistance(bot:GetPos(), sourcePos, ignoreHeight))
                     Debug("HEARD", "npc=" .. bot:GetClass(), "source=" .. sourceName, "sound=" .. (soundType or "unknown"), "distance=" .. dist .. "u", "range=" .. math.Round(effRange) .. "u")
                     reactedCount = reactedCount + 1
-                    VChat.SetNPCSourceCooldown(bot, sourceId, GetConVar("vchat_mediaplayer_cooldown"):GetFloat())
+                    SetReactionSourceCooldown(bot)
                 end
             end
         end
 
         if doVJ or doDefault then
-            for _, ent in ipairs(ents.FindInSphere(sourcePos, searchRange)) do
+            for _, ent in ipairs(GetNearbyEntities()) do
                 if not IsValid(ent) then continue end
                 if ent == sourceEnt then continue end
                 if ent:IsFlagSet(FL_NOTARGET) then continue end
 
                 if doVJ and ent.IsVJBaseSNPC then
                     if VChat.NPCBlacklist[ent:GetClass()] then continue end
+                    if HasActiveMediaReaction(ent) then continue end
                     local cooldown = VChat.GetNPCReactCooldown(ent:GetClass())
                     if cooldown > 0 and ent.VChat_NextReact and CurTime() < ent.VChat_NextReact then continue end
                     if VChat.IsNPCOnSourceCooldown(ent, sourceId) then continue end
 
                     local entPos = ent:GetPos()
-                    if not IsWithinRange(entPos, sourcePos, searchRange) then continue end
+                    if not IsWithinRange(entPos, sourcePos, searchRange, ignoreHeight) then continue end
                     local effRange = VChat.SoundFeatures.GetEffectiveRange(baseRange, volume, sourcePos, entPos, sourceEnt, voiceOnly)
-                    if IsWithinRange(entPos, sourcePos, effRange) then
-                        if not CheckLOS(ent, sourcePos) then continue end
+                    effRange = effRange * GetNPCProfileMultiplier(ent:GetClass(), voiceOnly)
+                    if IsWithinRange(entPos, sourcePos, effRange, ignoreHeight) then
 
                         local preResult = hook.Run("VChat_PreNPCReact", ent, sourceEnt, soundType, sourcePos, effRange)
-                        DebugExternalHook("VChat_PreNPCReact", "npc=" .. ent:GetClass(), "result=" .. tostring(preResult))
+                        if GetConVar("vchat_debug"):GetBool() then
+                            DebugExternalHook("VChat_PreNPCReact", "npc=" .. ent:GetClass(), "result=" .. tostring(preResult))
+                        end
                         if preResult == false then continue end
 
                         ent.VChat_NextReact = CurTime() + cooldown
@@ -834,7 +1001,7 @@ if SERVER then
                             DebugExternalCallback("SoundBehaviors[" .. ent:GetClass() .. "]", behavior, "success=" .. tostring(ok), "result=" .. tostring(result))
                             if ok and result ~= false then
                                 reactedCount = reactedCount + 1
-                                VChat.SetNPCSourceCooldown(ent, sourceId, GetConVar("vchat_mediaplayer_cooldown"):GetFloat())
+                                SetReactionSourceCooldown(ent)
                             end
                             continue
                         elseif behavior and istable(behavior) then
@@ -855,44 +1022,47 @@ if SERVER then
                                 ent:SetLastPosition(sourcePos)
                             end
                             reactedCount = reactedCount + 1
-                            VChat.SetNPCSourceCooldown(ent, sourceId, GetConVar("vchat_mediaplayer_cooldown"):GetFloat())
+                            SetReactionSourceCooldown(ent)
                             continue
                         end
 
                         local npcData = ent:GetTable()
                         if npcData.CanInvestigate == false then continue end
-
-                        npcData.VJ_SD_InvestLevel = 500
-                        npcData.VJ_SD_InvestTime  = CurTime()
-
-                        if ent.OnInvestigate then
-                            pcall(ent.OnInvestigate, ent, sourceEnt)
-                        end
-
-                        if not IsValid(ent:GetEnemy()) then
+                        if playerVoice and not AllowNativeVoiceInvestigation(ent) then continue end
+                        ent.VChat_LastHeardSource = heardEntity
+                        if not IsValid(ent:GetEnemy()) and not ent:IsBusy() then
                             ent:SetLastPosition(sourcePos)
-                            ent:SetSchedule(SCHED_FORCED_GO_RUN)
+                            if ent.DoReadyAlert then pcall(ent.DoReadyAlert, ent) end
+                            if ent.OnInvestigate then pcall(ent.OnInvestigate, ent, heardEntity) end
+                            if ent.SCHEDULE_GOTO_POSITION then
+                                ent:SCHEDULE_GOTO_POSITION("TASK_RUN_PATH")
+                            else
+                                ent:SetSchedule(SCHED_FORCED_GO_RUN)
+                            end
                         end
 
-                        local dist = math.Round(GetDistance(ent:GetPos(), sourcePos))
+                        local dist = math.Round(GetDistance(ent:GetPos(), sourcePos, ignoreHeight))
                         Debug("INVESTIGATE", "npc=" .. ent:GetClass(), "source=" .. sourceName, "sound=" .. (soundType or "unknown"), "distance=" .. dist .. "u", "range=" .. math.Round(effRange) .. "u")
                         reactedCount = reactedCount + 1
-                        VChat.SetNPCSourceCooldown(ent, sourceId, GetConVar("vchat_mediaplayer_cooldown"):GetFloat())
+                        SetReactionSourceCooldown(ent)
                     end
                 elseif doDefault and ent:IsNPC() then
                     if VChat.NPCBlacklist[ent:GetClass()] then continue end
+                    if HasActiveMediaReaction(ent) then continue end
                     local cooldown = VChat.GetNPCReactCooldown(ent:GetClass())
                     if cooldown > 0 and ent.VChat_NextReact and CurTime() < ent.VChat_NextReact then continue end
                     if VChat.IsNPCOnSourceCooldown(ent, sourceId) then continue end
 
                     local entPos = ent:GetPos()
-                    if not IsWithinRange(entPos, sourcePos, searchRange) then continue end
+                    if not IsWithinRange(entPos, sourcePos, searchRange, ignoreHeight) then continue end
                     local effRange = VChat.SoundFeatures.GetEffectiveRange(baseRange, volume, sourcePos, entPos, sourceEnt, voiceOnly)
-                    if IsWithinRange(entPos, sourcePos, effRange) then
-                        if not CheckLOS(ent, sourcePos) then continue end
+                    effRange = effRange * GetNPCProfileMultiplier(ent:GetClass(), voiceOnly)
+                    if IsWithinRange(entPos, sourcePos, effRange, ignoreHeight) then
 
                         local preResult = hook.Run("VChat_PreNPCReact", ent, sourceEnt, soundType, sourcePos, effRange)
-                        DebugExternalHook("VChat_PreNPCReact", "npc=" .. ent:GetClass(), "result=" .. tostring(preResult))
+                        if GetConVar("vchat_debug"):GetBool() then
+                            DebugExternalHook("VChat_PreNPCReact", "npc=" .. ent:GetClass(), "result=" .. tostring(preResult))
+                        end
                         if preResult == false then continue end
 
                         ent.VChat_NextReact = CurTime() + cooldown
@@ -907,7 +1077,7 @@ if SERVER then
                             DebugExternalCallback("SoundBehaviors[" .. ent:GetClass() .. "]", behavior, "success=" .. tostring(ok), "result=" .. tostring(result))
                             if ok and result ~= false then
                                 reactedCount = reactedCount + 1
-                                VChat.SetNPCSourceCooldown(ent, sourceId, GetConVar("vchat_mediaplayer_cooldown"):GetFloat())
+                                SetReactionSourceCooldown(ent)
                             end
                             continue
                         elseif behavior and istable(behavior) then
@@ -925,14 +1095,16 @@ if SERVER then
                                 ent:SetLastPosition(sourcePos)
                             end
                             reactedCount = reactedCount + 1
-                            VChat.SetNPCSourceCooldown(ent, sourceId, GetConVar("vchat_mediaplayer_cooldown"):GetFloat())
+                            SetReactionSourceCooldown(ent)
                             continue
                         end
 
-                        sound.EmitHint(SOUND_PLAYER, sourcePos, effRange, 1.0, sourceEnt)
+                        if playerVoice and not AllowNativeVoiceInvestigation(ent) then continue end
+                        ent.VChat_LastHeardSource = heardEntity
+                        sound.EmitHint(playerVoice and SOUND_WORLD or SOUND_PLAYER, sourcePos, effRange, 1.0, heardEntity)
 
-                        if IsValid(sourceEnt) then
-                          ent:UpdateEnemyMemory(sourceEnt, sourcePos)
+                        if IsValid(heardEntity) then
+                          ent:UpdateEnemyMemory(heardEntity, sourcePos)
                         end
 
                         ent:SetLastPosition(sourcePos)
@@ -942,17 +1114,19 @@ if SERVER then
                             ent:SetSchedule(SCHED_INVESTIGATE_SOUND)
 						end
 
-                        local dist = math.Round(GetDistance(ent:GetPos(), sourcePos))
+                        local dist = math.Round(GetDistance(ent:GetPos(), sourcePos, ignoreHeight))
                         Debug("INVESTIGATE", "npc=" .. ent:GetClass(), "source=" .. sourceName, "sound=" .. (soundType or "unknown"), "distance=" .. dist .. "u", "range=" .. math.Round(effRange) .. "u")
                         reactedCount = reactedCount + 1
-                        VChat.SetNPCSourceCooldown(ent, sourceId, GetConVar("vchat_mediaplayer_cooldown"):GetFloat())
+                        SetReactionSourceCooldown(ent)
                     end
                 end
             end
         end
 
         hook.Run("VChat_OnNPCReact", sourcePos, baseRange, sourceEnt, soundType, volume, reactedCount)
-        DebugExternalHook("VChat_OnNPCReact", "sound=" .. (soundType or "custom"), "npcs_reacted=" .. reactedCount, "result=dispatched")
+        if GetConVar("vchat_debug"):GetBool() then
+            DebugExternalHook("VChat_OnNPCReact", "sound=" .. (soundType or "custom"), "npcs_reacted=" .. reactedCount, "result=dispatched")
+        end
 
         return reactedCount
     end
@@ -1221,7 +1395,7 @@ if SERVER then
     BindOptionalHook("vchat_flashlight_sound", "EntityEmitSound", "VChatFlashlightSoundHear", OnVChatFlashlightSound)
 
     local emoteCooldowns = {}
-    local EMOTE_COOLDOWN = 1.5
+    local EMOTE_DUPLICATE_WINDOW = 0.5
     local detourWorking = false
     local emoteStates = {}
     local detourOriginal
@@ -1237,14 +1411,7 @@ if SERVER then
         if VChat.IsPlayerImmune(ply) then return end
         if VChat.IsPlayerMuted(ply) then return end
 
-        local uid = ply:UserID()
         local now = CurTime()
-        if (emoteCooldowns[uid] or 0) >= now then return end
-        emoteCooldowns[uid] = now + EMOTE_COOLDOWN
-
-        local range = GetConVar("vchat_emotes_range"):GetFloat()
-        local pos = ply:GetPos()
-
         local emoteStr = "unknown"
         if isstring(emoteName) then
             emoteStr = emoteName
@@ -1253,6 +1420,15 @@ if SERVER then
         elseif emoteName ~= nil then
             emoteStr = tostring(emoteName)
         end
+
+        local uid = ply:UserID()
+        local previous = emoteCooldowns[uid]
+        if previous and previous.name == emoteStr and now - previous.time < EMOTE_DUPLICATE_WINDOW then return end
+        emoteCooldowns[uid] = { name = emoteStr, time = now }
+
+        local range = GetConVar("vchat_emotes_range"):GetFloat()
+        if range <= 0 then return end
+        local pos = ply:GetPos()
 
         Debug("EVENT", "source=" .. ply:Nick(), "sound=emote", "name=" .. emoteStr, "range=" .. math.Round(range) .. "u")
         VChat.ReactAllNPCs(pos, range, ply, "emote: " .. emoteStr, nil, false)
@@ -1299,45 +1475,45 @@ if SERVER then
             return
         end
 
-        if detourWorking or not actMod or not isfunction(actMod.StartAniAct) then return end
+        if not actMod or not isfunction(actMod.StartAniAct) then return end
+        if detourWrapper and actMod.StartAniAct ~= detourWrapper then
+            detourOriginal = nil
+            detourWrapper = nil
+            detourWorking = false
+        end
+        if detourWorking then return end
 
         local original = actMod.StartAniAct
         detourOriginal = original
         detourWrapper = function(self, ply, TStr, ...)
-            local ret = {original(self, ply, TStr, ...)}
-            if IsValid(ply) and ply:IsPlayer() then
+            local function Pack(...) return { n = select("#", ...), ... } end
+            local ret = Pack(original(self, ply, TStr, ...))
+            if IsValid(ply) and ply:IsPlayer() and ply:GetNWBool("A_AM.ActMod.IsAct", false) then
                 OnEmoteStart(ply, TStr)
             end
-            return unpack(ret)
+            return unpack(ret, 1, ret.n)
         end
         actMod.StartAniAct = detourWrapper
         detourWorking = true
-        timer.Remove("VChatEmoteCheck")
     end
 
-    timer.Simple(5, UpdateActModDetour)
-
     local function CheckVChatEmotes()
-        if GetConVar("ai_disabled"):GetBool() then return end
-        if GetConVar("ai_ignoreplayers"):GetBool() then return end
+        if not GetConVar("vchat_enabled"):GetBool() or not GetConVar("vchat_emotes"):GetBool() then return end
 
         for _, ply in ipairs(player.GetAll()) do
             if not IsValid(ply) or not ply:IsPlayer() then continue end
-            if VChat.IsPlayerImmune(ply) then continue end
-            if VChat.IsPlayerMuted(ply) then continue end
 
             local uid = ply:UserID()
-            local isActing = ply:GetNW2Bool("A_AM.ActMod.IsAct", false)
-            local wasActing = emoteStates[uid] or false
+            local isActing = ply:GetNWBool("A_AM.ActMod.IsAct", false)
+            local emoteName = ply:GetNWString("A_ActMod.TmpDir", "")
+            if emoteName == "" then emoteName = ply:GetNWString("A_ActMod.Dir", "") end
+            local previous = emoteStates[uid]
 
-            if isActing and not wasActing then
-                local emoteName = ply:GetNW2String("A_ActMod.TmpDir", "") 
-                    ~= "" and ply:GetNW2String("A_ActMod.TmpDir", "") 
-                    or ply:GetNW2String("A_ActMod.Dir", "")
+            if isActing and (not previous or not previous.active or previous.name ~= emoteName) then
                 OnEmoteStart(ply, emoteName)
             end
 
-            emoteStates[uid] = isActing
+            emoteStates[uid] = { active = isActing, name = emoteName }
         end
     end
 
@@ -1346,13 +1522,31 @@ if SERVER then
             timer.Remove("VChatEmoteCheck")
             return
         end
+        if not A_AM or not A_AM.ActMod then
+            timer.Remove("VChatEmoteCheck")
+            return
+        end
         timer.Create("VChatEmoteCheck", 0.5, 0, CheckVChatEmotes)
+    end
+
+    local function UpdateActModDetourWatch()
+        timer.Remove("VChatActModDetourCheck")
+        if not GetConVar("vchat_enabled"):GetBool() or not GetConVar("vchat_emotes"):GetBool() then return end
+        timer.Create("VChatActModDetourCheck", 2, 0, function()
+            if not GetConVar("vchat_enabled"):GetBool() or not GetConVar("vchat_emotes"):GetBool() then
+                timer.Remove("VChatActModDetourCheck")
+                return
+            end
+            UpdateActModDetour()
+            UpdateEmoteTimer()
+        end)
     end
 
     local function UpdateEmoteDetection()
         UpdateActModDetour()
         UpdateActModHook()
         UpdateEmoteTimer()
+        UpdateActModDetourWatch()
     end
 
     cvars.AddChangeCallback("vchat_enabled", UpdateEmoteDetection, "VChatEmoteEnable")
@@ -1362,6 +1556,7 @@ if SERVER then
     hook.Add("PlayerDisconnected", "VChatEmoteCleanup", function(ply)
         emoteCooldowns[ply:UserID()] = nil
         emoteStates[ply:UserID()] = nil
+        flashlightSoundCooldowns[ply:UserID()] = nil
     end)
 
     hook.Add("PostCleanupMap", "VChatCleanup", function()
@@ -1443,7 +1638,7 @@ if SERVER then
         local pos = GetMediaPlayerTVApproachPos(ent)
         local owner = GetMediaPlayerOwner(mp, ent)
         local sourceName = IsValid(owner) and owner:IsPlayer() and (owner:Nick() .. "'s Media Player TV") or "Media Player TV"
-        local reactedCount = VChat.ReactAllNPCs(pos, cv_mp_range:GetFloat(), ent, "media player", nil, false, id)
+        local reactedCount = VChat.ReactAllNPCs(pos, cv_mp_range:GetFloat(), ent, "media player", nil, false, id, nil)
 
         if reactedCount > 0 then
             Debug("MEDIA", "source=" .. sourceName, "status=" .. (status or "playing"), "npcs_reacted=" .. reactedCount)
@@ -1484,12 +1679,11 @@ if SERVER then
 
         local function OnStateChanged(newState)
             if not GetConVar("vchat_enabled"):GetBool() or not cv_mp_enabled:GetBool() then return end
+            local id = mp.id or (mp.GetId and mp:GetId())
+            if id then ClearNPCCooldownsForTV(id) end
             if newState == MP_STATE_PLAYING then
                 ReactToMediaPlayerTV(mp, "started")
                 StartMediaPlayerCheck()
-            else
-                local id = mp.id or (mp.GetId and mp:GetId())
-                if id then ClearNPCCooldownsForTV(id) end
             end
         end
 
@@ -1508,6 +1702,7 @@ if SERVER then
     local function UpdateMediaPlayerWatchers(active)
         if not active then
             timer.Remove("VChatMediaPlayerCheck")
+            VChat.NPCActiveMediaSources = setmetatable({}, { __mode = "k" })
             local eventName = MediaPlayer and MediaPlayer.EVENTS and MediaPlayer.EVENTS.PLAYER_STATE_CHANGED
             if eventName then
                 for mp, callback in pairs(mediaPlayerStateListeners) do
@@ -1528,6 +1723,8 @@ if SERVER then
     end, UpdateMediaPlayerWatchers)
 
     BindOptionalHook("vchat_mediaplayer", "PostMediaPlayerMediaRequest", "VChatMPStartTimer2", function(mp)
+        local id = mp and (mp.id or (mp.GetId and mp:GetId()))
+        if id then ClearNPCCooldownsForTV(id) end
         TrackMediaPlayer(mp)
     end, UpdateMediaPlayerWatchers)
 
@@ -1542,7 +1739,6 @@ if SERVER then
     
     hook.Add("PostCleanupMap", "VChatMediaPlayerCleanup", function()
       table.Empty(VChat.NPCSourceCooldowns)
-      table.Empty(VChat.MP_LastPlayingState)
       timer.Remove("VChatMediaPlayerCheck")
     end)
 
