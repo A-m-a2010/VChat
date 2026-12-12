@@ -1,14 +1,5 @@
-# VChat Custom Usage License
 
-Copyright (c) 2026 A-m-a2021 and V0ID
-
-Permission is granted to use, copy, modify, publish, and redistribute VChat and its source code for free, non-commercial purposes, subject to the terms below.
-
-## You may
-
-- Use VChat in personal or public projects.
-- Reupload VChat for free, provided you make meaningful changes before redistributing a complete copy.
-- Modify, update, or improve VChat, including adding features, fixing bugs, or improving compatibility.
+- Modify, update, or improve VChat, including by adding features, fixing bugs, or improving compatibility.
 - Create and publish your own free version based on VChat.
 - Use portions of VChat in another free project.
 
@@ -24,13 +15,13 @@ A completely unchanged copy of VChat may not be redistributed.
 - Charge for VChat or its derivatives.
 - Use VChat to directly generate revenue.
 - Remove the original copyright notice or this license.
-- Redistribute a modified version without crediting the original authors.
+- Redistribute a modified version without crediting the original authors and contributors.
 
 ## Credit
 
 Any redistributed version must clearly credit:
 
-**A-m-a2021 and V0ID - VChat**
+**A-m-a2021, V0ID, and iiiiiW — VChat**
 
 Include this credit in the addon description, repository, documentation, or another clearly visible location.
 
